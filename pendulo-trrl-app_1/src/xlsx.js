@@ -72,12 +72,20 @@ async function readZip(buf) {
 /* ---------- Cálculo (idéntico al modelo) ---------- */
 function numOf(v) { if (v === null || v === undefined || v === '') return null; const n = Number(String(v).replace(',', '.')); return isFinite(n) ? n : null; }
 function xlRound(x, n) { return Number(Math.round(Number(x + 'e' + n)) + 'e-' + n); }
+/* MTC E 1004, Figura 8: corrección del CRD a 20 °C según la temperatura del agua (0 a 40 °C, de 1 en 1 °C).
+   Puntos marcados en la figura: 0, 10, 20, 30 y 40 °C; los demás se leyeron de la curva (±0,001). */
+const FIG8 = [-0.07,-0.0655,-0.0612,-0.0569,-0.0528,-0.0487,-0.0448,-0.0409,-0.0372,-0.0335,-0.03,-0.0265,-0.0232,-0.0199,-0.0168,-0.0137,-0.0108,-0.0079,-0.0052,-0.0026,0,0.0024,0.0048,0.007,0.0092,0.0112,0.0132,0.015,0.0168,0.0184,0.02,0.0214,0.0228,0.024,0.0252,0.0262,0.0272,0.028,0.0288,0.0295,0.03];
+function corrFig8(t) {
+  if (t === null || t < 0 || t > 40) return null;
+  const i = Math.floor(t), a = FIG8[i], b = FIG8[Math.min(i + 1, 40)];
+  return a + (t - i) * (b - a);
+}
 function calcPunto(p) {
   const vals = [...p.d, ...p.i].map(numOf).filter(v => v !== null);
   const q = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
   const tw = numOf(p.tw);
-  const w = tw === null ? null : 1 / (1 - 0.00525 * (tw - 20));
-  const r = (q === null || w === null) ? null : xlRound(q * w, 1);
+  const w = tw === null ? null : corrFig8(tw);      // corrección en unidades de CRD (se suma al CRD)
+  const r = (q === null || w === null) ? null : q + 100 * w;   // BPN corregido a 20 °C
   const s = r === null ? null : xlRound(r / 100, 2);
   return { q, w, r, s, n: vals.length };
 }
@@ -164,7 +172,7 @@ function blockHead(sh, r, T, titulo, withProgCols) {
   for (const [L, s] of Object.entries(T.title)) sh.set(r, L, s, L === 'G' ? titulo : null);
   sh.merge('G' + r + ':P' + r);
   sh.row(r + 1, 's="' + (withProgCols ? 18 : 4) + '" customFormat="1" ht="20.25" customHeight="1"');
-  const t1 = { D: 'CARRIL DERECHO', E: 'CARRIL IZQUIERDO', G: 'LECTURAS CARRIL DERECHO', L: 'LECTURAS CARRIL IZQUIERDO', Q: 'BPN', R: 'BPNA', S: 'CRD', U: 'TEMPERATURA (C°)', W: 'Fac. Correc.      FA(20)' };
+  const t1 = { D: 'CARRIL DERECHO', E: 'CARRIL IZQUIERDO', G: 'LECTURAS CARRIL DERECHO', L: 'LECTURAS CARRIL IZQUIERDO', Q: 'BPN', R: 'BPNA', S: 'CRD', U: 'TEMPERATURA (C°)', W: 'Corrección Fig. 8 (CRD)' };
   for (const [L, s] of Object.entries(T.hdr1)) sh.set(r + 1, L, s, t1[L] || null);
   sh.row(r + 2, withProgCols ? 'ht="14.25" customHeight="1"' : '');
   const t2 = { D: 'HUELLA EXTERNA', E: 'HUELLA EXTERNA', U: 'AMBIENTE', V: 'AGUA' };
@@ -184,9 +192,9 @@ function dataCells(sh, row, p, S, bVal, bFormula, bCache, cVal) {
   C5_I.forEach((L, i) => sh.set(row, L, S[L], numOf(p.i[i])));
   sh.set(row, 'U', S.U, numOf(p.ta)); sh.set(row, 'V', S.V, numOf(p.tw));
   sh.set(row, 'Q', S.Q, null, `IF(COUNT(G${row}:P${row})=0,"",AVERAGE(G${row}:P${row}))`, c.q === null ? '' : c.q);
-  sh.set(row, 'R', S.R, null, `IF(OR(Q${row}="",W${row}=""),"",ROUND(Q${row}*W${row},1))`, c.r === null ? '' : c.r);
+  sh.set(row, 'R', S.R, null, `IF(OR(Q${row}="",W${row}=""),"",Q${row}+100*W${row})`, c.r === null ? '' : c.r);
   sh.set(row, 'S', S.S, null, `IF(R${row}="","",ROUND(R${row}/100,2))`, c.s === null ? '' : c.s);
-  sh.set(row, 'W', S.W, null, `IF(V${row}="","",1/(1-0.00525*(V${row}-20)))`, c.w === null ? '' : c.w);
+  sh.set(row, 'W', S.W, null, `IF(V${row}="","",IF(OR(V${row}<0,V${row}>40),"",INDEX(FIGR,INT(V${row})+1)+(V${row}-INT(V${row}))*(INDEX(FIGR,MIN(INT(V${row})+2,41))-INDEX(FIGR,INT(V${row})+1))))`.replace(/FIGR/g, "'Figura 8'!$B$5:$B$45"), c.w === null ? '' : c.w);
   if (S.T !== undefined) sh.set(row, 'T', S.T, null);
 }
 
@@ -268,6 +276,16 @@ function sheetNameOk(n, used) {
   used.add(nm.toLowerCase()); return nm;
 }
 
+/* Hoja con la tabla de la Figura 8 (la usan las fórmulas de la columna de corrección) */
+function fig8SheetXml(sst) {
+  const sh = new Sheet(sst);
+  sh.set(1, 'A', 0, 'MTC E 1004 - Figura 8: corrección del CRD a 20 °C según la temperatura del agua');
+  sh.set(2, 'A', 0, 'La corrección se suma al CRD. Puntos marcados en la figura: 0, 10, 20, 30 y 40 °C. Los demás valores se leyeron de la curva (precisión aprox. ±0,001).');
+  sh.set(4, 'A', 0, 'Temp. agua (°C)'); sh.set(4, 'B', 0, 'Corrección (CRD)'); sh.set(4, 'C', 0, 'Origen');
+  FIG8.forEach((v, i) => { const r = 5 + i; sh.set(r, 'A', 0, i); sh.set(r, 'B', 0, v); sh.set(r, 'C', 0, i % 10 === 0 ? 'Punto marcado en la figura' : 'Leído de la curva'); });
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:C45"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="14.4"/><cols><col min="1" max="1" width="18" customWidth="1"/><col min="2" max="2" width="18" customWidth="1"/><col min="3" max="3" width="30" customWidth="1"/></cols>' + sh.dataXml() + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>';
+}
+
 async function exportXlsx(med) {
   const kind = med.tipo === 'km' ? 'km' : 'pu'; const A = ASSETS[kind];
   const sst = new SST(); const used = new Set(); const sheets = [];
@@ -283,15 +301,17 @@ async function exportXlsx(med) {
   const n = sheets.length;
   add('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
     sheets.map((s, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/drawings/drawing' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>').join('') +
+    '<Override PartName="/xl/worksheets/sheet' + (n + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
     '<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>');
   add('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
   const lastCol = kind === 'km' ? 'W' : 'W';
   add('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr/><bookViews><workbookView xWindow="-108" yWindow="-108" windowWidth="23256" windowHeight="13896" tabRatio="500"/></bookViews><sheets>' +
-    sheets.map((s, i) => '<sheet name="' + xesc(s.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets><definedNames>' +
+    sheets.map((s, i) => '<sheet name="' + xesc(s.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '<sheet name="Figura 8" sheetId="' + (n + 1) + '" r:id="rId' + (n + 10) + '"/>' + '</sheets><definedNames>' +
     sheets.map((s, i) => '<definedName name="_xlnm.Print_Area" localSheetId="' + i + '">\'' + xesc(s.name.replace(/'/g, "''")) + '\'!$A$2:$' + lastCol + '$' + s.b.last + '</definedName>').join('') +
     '</definedNames><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>');
   add('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
     sheets.map((s, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') +
+    '<Relationship Id="rId' + (n + 10) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (n + 1) + '.xml"/>' +
     '<Relationship Id="rId' + (n + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/><Relationship Id="rId' + (n + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId' + (n + 3) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>');
   add('xl/styles.xml', A.styles); add('xl/theme/theme1.xml', A.theme);
   const img2 = kind === 'km' ? 'image2.png' : 'image2.jpeg';
@@ -301,6 +321,7 @@ async function exportXlsx(med) {
     add('xl/drawings/drawing' + (i + 1) + '.xml', drawingXml(s.b.anchors, kind));
     add('xl/drawings/_rels/drawing' + (i + 1) + '.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/' + img2 + '"/><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>');
   });
+  add('xl/worksheets/sheet' + (n + 1) + '.xml', fig8SheetXml(sst));
   add('xl/sharedStrings.xml', sst.xml());
   add('xl/media/image1.png', b64ToU8(ASSETS.ositran)); add('xl/media/' + img2, b64ToU8(kind === 'km' ? ASSETS.apsaPng : ASSETS.apsaJpg));
   return makeZip(files);

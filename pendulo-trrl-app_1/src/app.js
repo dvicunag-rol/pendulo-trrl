@@ -42,15 +42,46 @@ const CATALOGO = [
 const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Set', 'Oct', 'Nov', 'Dic'];
 
 /* Validación: rangos admitidos y datos obligatorios */
-const RL = [20, 70], RT = [0, 40];
-const rngOf = k => (k === 'ta' || k === 'tw') ? RT : RL;
+const RL = [20, 70], RT = [0, 40], DISP = 4;
+const isTemp = k => k === 'ta' || k === 'tw';
+const rngOf = k => isTemp(k) ? RT : RL;
 const FLAB = k => k === 'ta' ? 'Temperatura ambiente' : k === 'tw' ? 'Temperatura del agua' : (k[0] === 'd' ? 'Carril derecho' : 'Carril izquierdo') + ' L' + (Number(k[1]) + 1);
-const valOf = (p, k) => (k === 'ta' || k === 'tw') ? p[k] : p[k[0]][Number(k[1])];
+const valOf = (p, k) => isTemp(k) ? p[k] : p[k[0]][Number(k[1])];
 function outRange(k, v) { const n = numOf(v), r = rngOf(k); return n === null || n < r[0] || n > r[1]; }
-function pIssues(p) {
+const nDig = v => String(v).replace('.', '').length;
+/* Problemas propios de un campo: [tipo, texto]. strict=false no marca rangos mientras se está tecleando el primer dígito. */
+function fieldIssues(k, v, strict) {
+  const out = []; if (v === '' || v === undefined) return out;
+  const n = numOf(v);
+  if (n === null) { out.push(['fmt', 'no es un número']); return out; }
+  if (isTemp(k)) { if (/\.\d{2,}/.test(v)) out.push(['fmt', 'use como máximo 1 decimal']); }
+  else if (String(v).includes('.')) out.push(['dec', 'las lecturas son números enteros, sin decimales']);
+  const r = rngOf(k);
+  if ((strict || isTemp(k) || nDig(v) >= 2) && (n < r[0] || n > r[1])) out.push(['rng', 'fuera del rango ' + r[0] + '–' + r[1]]);
+  return out;
+}
+/* Dispersión: cada lectura debe estar a ±DISP del promedio de las 5 lecturas de su carril (solo con las 5 completas) */
+function dispIssues(p) {
+  const out = {};
+  for (const L of ['d', 'i']) {
+    const vs = p[L].map(numOf); if (vs.some(x => x === null)) continue;
+    const ok = vs.filter(x => x >= RL[0] && x <= RL[1]); if (ok.length < 2) continue;
+    const m = ok.reduce((a, b) => a + b, 0) / ok.length;
+    vs.forEach((x, j) => { if (x >= RL[0] && x <= RL[1] && Math.abs(x - m) > DISP + 1e-9) out[L + j] = { m, dv: Math.abs(x - m) }; });
+  }
+  return out;
+}
+const fmt1 = x => (Math.round(x * 10) / 10).toString().replace('.', ',');
+function pIssues(p, strict) {
+  if (strict === undefined) strict = true;
   const miss = [], bad = [], cf = p.cf || [];
-  const chk = (k, v) => { if (v === '') { miss.push(k); return; } if (outRange(k, v) && !cf.includes(k)) bad.push(k); };
-  p.d.forEach((v, j) => chk('d' + j, v)); p.i.forEach((v, j) => chk('i' + j, v)); chk('ta', p.ta); chk('tw', p.tw);
+  const keys = [...p.d.map((_, j) => 'd' + j), ...p.i.map((_, j) => 'i' + j), 'ta', 'tw'];
+  const ds = dispIssues(p);
+  for (const k of keys) {
+    const v = valOf(p, k); if (v === '') { miss.push(k); continue; }
+    for (const [t, msg] of fieldIssues(k, v, strict)) { const id = k + '|' + t; if (!(cf.includes(id) || (t === 'rng' && cf.includes(k)))) bad.push({ id, k, t, msg }); }
+    if (ds[k]) { const id = k + '|disp'; if (!cf.includes(id)) bad.push({ id, k, t: 'disp', msg: 'se aleja ' + fmt1(ds[k].dv) + ' del promedio del carril (' + fmt1(ds[k].m) + '); máximo ±' + DISP }); }
+  }
   return { miss, bad };
 }
 const CALZ = { UNICA: 'Calzada única', DERECHA: 'Calzada derecha', IZQUIERDA: 'Calzada izquierda' };
@@ -156,13 +187,13 @@ function vItem() {
     '<section class="grp"><h4>Carril derecho · lecturas</h4><div class="lec">' + p.d.map((v, j) => inp('d' + j, v, 'L' + (j + 1))).join('') + '</div></section>' +
     '<section class="grp"><h4>Carril izquierdo · lecturas</h4><div class="lec">' + p.i.map((v, j) => inp('i' + j, v, 'L' + (j + 1))).join('') + '</div></section>' +
     '<section class="grp"><h4>Temperatura (°C)</h4><div class="tmp"><label>Ambiente' + inp('ta', p.ta, '0.0') + '</label><label>Agua' + inp('tw', p.tw, '0.0') + '</label></div></section>' +
-    '<section class="calc"><div><span>BPN</span><b id="c-q">—</b></div><div><span>FA(20)</span><b id="c-w">—</b></div><div><span>BPNA</span><b id="c-r">—</b></div><div><span>CRD</span><b id="c-s">—</b></div></section>' +
+    '<section class="calc"><div><span>BPN</span><b id="c-q">—</b></div><div><span>Corr. Fig. 8</span><b id="c-w">—</b></div><div><span>BPNA</span><b id="c-r">—</b></div><div><span>CRD</span><b id="c-s">—</b></div></section>' +
     fotosHtml(it, p, isKm, lab(k)) +
     '</main><footer class="fb"><button class="btn sec" data-act="prev"' + (k === 0 ? ' disabled' : '') + '>Anterior</button><button class="btn" data-act="next"' + (k === it.puntos.length - 1 ? ' disabled' : '') + '>Siguiente</button></footer>';
 }
 function updCalc() {
   const it = itm(); if (!it) return; const p = it.puntos[Math.min(V.p || 0, it.puntos.length - 1)]; const c = calcPunto(p);
-  $('#c-q').textContent = fix(c.q, 1); $('#c-w').textContent = c.w === null ? '—' : c.w.toFixed(3);
+  $('#c-q').textContent = fix(c.q, 1); $('#c-w').textContent = c.w === null ? (numOf(p.tw) !== null ? 'fuera 0–40' : '—') : (c.w > 0 ? '+' : '') + c.w.toFixed(4);
   $('#c-r').textContent = fix(c.r, 1); const s = $('#c-s'); s.textContent = fix(c.s, 2);
   s.classList.toggle('low', c.s !== null && c.s < 0.4);
   const chip = document.querySelector('.chip.cur'); if (chip) chip.className = 'chip cur ' + pState(p);
@@ -176,16 +207,21 @@ app.addEventListener('input', e => {
   if (v !== t.value) t.value = v;
   const it = itm(), p = it.puntos[V.p || 0];
   if (f === 'ta' || f === 'tw') p[f] = v; else p[f[0]][Number(f[1])] = v;
-  if (p.cf && p.cf.length) p.cf = p.cf.filter(k => k !== f);
+  if (p.cf && p.cf.length) p.cf = p.cf.filter(id => !(id === f || id.startsWith(f + '|') || (!isTemp(f) && id[0] === f[0] && id.endsWith('|disp'))));
   save(); updCalc(); paintFields();
-  const isT = f === 'ta' || f === 'tw';
-  if (!isT && v.replace('.', '').length >= 2 && outRange(f, v)) warnRange(f, v);
-  if (isT && numOf(v) !== null && numOf(v) > RT[1]) warnRange(f, v);
+  const isT = isTemp(f);
+  warnField(f, p);
   if (!isT && ((/^\d{2}$/.test(v) && v[0] !== '1') || /^\d{3}$/.test(v))) focusNext(t);
 });
-app.addEventListener('change', e => { const t = e.target; const f = t.dataset && t.dataset.f; if (f && t.value !== '' && outRange(f, t.value)) warnRange(f, t.value); });
+app.addEventListener('change', e => { const t = e.target; const f = t.dataset && t.dataset.f; if (f && t.value !== '') { const it = itm(); if (it) warnField(f, it.puntos[V.p || 0], true); } });
 let _lw = '';
-function warnRange(f, v) { const key = f + '|' + v; if (key === _lw) return; _lw = key; const r = rngOf(f); toast(FLAB(f) + ': ' + v + ' está fuera de ' + r[0] + '–' + r[1] + '. Revise el tipeo.'); }
+function warnField(f, p, strict) {
+  const msgs = fieldIssues(f, valOf(p, f), !!strict).map(x => x[1]);
+  if (!isTemp(f)) { const d = dispIssues(p)[f]; if (d) msgs.push('se aleja ' + fmt1(d.dv) + ' del promedio del carril (' + fmt1(d.m) + '); máximo ±' + DISP); }
+  if (!msgs.length) return;
+  const key = f + '|' + valOf(p, f) + '|' + msgs.join(); if (key === _lw) return; _lw = key;
+  toast(FLAB(f) + ' (' + valOf(p, f) + '): ' + msgs.join('; ') + '. Revise el tipeo.');
+}
 app.addEventListener('keydown', e => {
   if (e.key !== 'Enter' || !(e.target.dataset && e.target.dataset.f)) return;
   e.preventDefault(); const all = [...app.querySelectorAll('input[data-f]')];
@@ -194,10 +230,11 @@ app.addEventListener('keydown', e => {
 function focusNext(el) { const all = [...app.querySelectorAll('input[data-f]')]; const i = all.indexOf(el); if (i >= 0 && i < all.length - 1) { all[i + 1].focus(); all[i + 1].select && all[i + 1].select(); } }
 /* Marca en rojo lo fuera de rango (sin confirmar) y lo que falta tras un intento de avance */
 function paintFields() {
-  const it = itm(); if (!it) return; const p = it.puntos[Math.min(V.p || 0, it.puntos.length - 1)]; const cf = p.cf || [];
+  const it = itm(); if (!it) return; const p = it.puntos[Math.min(V.p || 0, it.puntos.length - 1)];
+  const bad = new Set(pIssues(p, false).bad.map(x => x.k));
   app.querySelectorAll('input[data-f]').forEach(inp => {
-    const f = inp.dataset.f, v = inp.value, isT = f === 'ta' || f === 'tw';
-    inp.classList.toggle('bad', v !== '' && (isT || v.replace('.', '').length >= 2) && outRange(f, v) && !cf.includes(f));
+    const f = inp.dataset.f, v = inp.value;
+    inp.classList.toggle('bad', v !== '' && bad.has(f));
     inp.classList.toggle('miss', !!V.showMiss && v === '');
   });
 }
@@ -214,9 +251,9 @@ function checkPoint(p) {
     }
     if (q.bad.length) {
       paintFields();
-      modal({ title: 'Valores fuera de rango', ok: 'Es correcto, continuar', cancelText: 'Corregir', focus: false,
-        body: '<p>Revise el tipeo. Rango admitido: lecturas ' + RL[0] + '–' + RL[1] + ', temperatura ' + RT[0] + '–' + RT[1] + ' °C.</p><ul>' + q.bad.map(k => '<li>' + FLAB(k) + ': <b>' + esc(valOf(p, k)) + '</b></li>').join('') + '</ul>',
-        onOk: () => { p.cf = (p.cf || []).concat(q.bad); saveNow(); res(true); } });
+      modal({ title: 'Revise estos datos', ok: 'Es correcto, continuar', cancelText: 'Corregir', focus: false,
+        body: '<p>Criterios: lecturas enteras de ' + RL[0] + ' a ' + RL[1] + '; temperatura de ' + RT[0] + ' a ' + RT[1] + ' °C con 1 decimal; cada lectura a ±' + DISP + ' del promedio de su carril.</p><ul>' + q.bad.map(x => '<li>' + FLAB(x.k) + ': <b>' + esc(valOf(p, x.k)) + '</b> — ' + esc(x.msg) + '</li>').join('') + '</ul>',
+        onOk: () => { p.cf = (p.cf || []).concat(q.bad.map(x => x.id)); saveNow(); res(true); } });
       $('#modal [data-mc]').addEventListener('click', () => { const f = app.querySelector('input.bad'); if (f) f.focus(); res(false); });
       return;
     }
@@ -435,7 +472,7 @@ async function doExport(m) {
   };
   if (inc > 0 || empty.length) {
     modal({ title: 'Exportar Excel', ok: 'Exportar de todos modos', focus: false, onOk: go2,
-      body: '<p>' + (inc > 0 ? 'Hay ' + inc + ' punto(s) incompletos o con valores fuera de rango sin confirmar' + (st.w ? ' (' + st.w + ' fuera de rango)' : '') + '; se exportan tal como están, con celdas vacías donde falte el dato.' : '') + (empty.length ? ' Subtramos sin ' + (m.tipo === 'km' ? 'km' : 'puentes') + ': ' + empty.join(', ') + '.' : '') + '</p>' });
+      body: '<p>' + (inc > 0 ? 'Hay ' + inc + ' punto(s) incompletos o con alertas de tipeo sin confirmar' + (st.w ? ' (' + st.w + ' con alertas sin confirmar)' : '') + '; se exportan tal como están, con celdas vacías donde falte el dato.' : '') + (empty.length ? ' Subtramos sin ' + (m.tipo === 'km' ? 'km' : 'puentes') + ': ' + empty.join(', ') + '.' : '') + '</p>' });
   } else go2();
 }
 
